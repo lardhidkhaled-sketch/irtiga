@@ -1,0 +1,26 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function profile() {
+      return firestore.get(/databases/(default)/documents/profiles/$(request.auth.uid)).data;
+    }
+    function active() {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/profiles/$(request.auth.uid)) &&
+        request.auth.token.auth_time >= profile().get('sessionAfter', 0);
+    }
+    function content(grade, item) {
+      return firestore.get(/databases/(default)/documents/grades/$(grade)/content/$(item)).data;
+    }
+    match /recordings/{grade}/{item}/video {
+      allow get: if active() && (profile().role == 'admin' ||
+        (profile().role == 'student' && grade == string(profile().grade) &&
+         content(grade, item).type == 'video' && content(grade, item).published == true));
+      allow create, update: if active() && profile().role == 'admin' &&
+        content(grade, item).type == 'video' && content(grade, item).published == false &&
+        content(grade, item).externalUrl == null && request.resource.size > 0 &&
+        request.resource.size <= 30 * 1024 * 1024 &&
+        request.resource.contentType.matches('video/(mp4|webm)');
+    }
+  }
+}

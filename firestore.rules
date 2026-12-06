@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function profile(uid) {
+      return get(/databases/$(database)/documents/profiles/$(uid)).data;
+    }
+    function active() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        request.auth.token.auth_time >= profile(request.auth.uid).get('sessionAfter', 0);
+    }
+    function has(role) {
+      return active() && profile(request.auth.uid).role == role;
+    }
+    function self(uid) {
+      return active() && request.auth.uid == uid;
+    }
+    function ownsGroup(group) {
+      return group is string && has('teacher') &&
+        get(/databases/$(database)/documents/groups/$(group)).data.teacherId == request.auth.uid;
+    }
+    function linked(uid) {
+      return has('parent') &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)/children/$(uid));
+    }
+    function monitors(uid) {
+      return has('admin') || (self(uid) && has('student')) || linked(uid) ||
+        (has('teacher') && profile(uid).role == 'student' && ownsGroup(profile(uid).groupId));
+    }
+
+    match /profiles/{uid} {
+      allow get: if (request.auth != null && request.auth.uid == uid) ||
+        has('admin') || (resource.data.role == 'student' && has('registrar'));
+      allow list: if has('admin') ||
+        (resource.data.role == 'student' && has('registrar'));
+      match /children/{student} {
+        allow read: if has('admin') || (has('parent') && self(uid));
+      }
+      match /attendance/{session} {
+        allow read: if has('admin') || (self(uid) && has('student')) || linked(uid) ||
+          (has('teacher') && profile(uid).role == 'student' &&
+           profile(uid).groupId == resource.data.groupId && ownsGroup(resource.data.groupId));
+      }
+      match /attempts/{attempt} {
+        allow read: if monitors(uid);
+      }
+      match /reviews/{attempt} {
+        allow get: if self(uid) && has('student');
+      }
+    }
+
+    match /groups/{group} {
+      allow read: if has('admin') || has('registrar') ||
+        (has('teacher') && resource.data.teacherId == request.auth.uid);
+      match /students/{student} {
+        allow read: if has('admin') || has('registrar') || ownsGroup(group);
+      }
+    }
+    match /registrations/{registration} {
+      allow read: if has('admin') || has('registrar');
+    }
+    match /grades/{grade}/content/{item} {
+      allow read: if has('admin') || (has('student') && resource.data.published == true &&
+        resource.data.grade == profile(request.auth.uid).grade &&
+        grade == string(profile(request.auth.uid).grade));
+    }
+    // Sensitive writes and answer keys are accessible only through server code.
+  }
+}
